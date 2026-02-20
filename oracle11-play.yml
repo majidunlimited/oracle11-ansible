@@ -1,0 +1,288 @@
+- name: Oracle 11.2.0.4 Installation
+  hosts: 172.16.76.24
+  become: true
+  vars:
+    oracle_version: 11.2.4
+    oracle_edition: EE
+    install_mode: INSTALL_DB_SWONLY
+    oracle_hostname: "oracle-db"
+    oracle_base: /u01/app
+    oracle_db_home: db_1
+    oracle_home: "{{ oracle_base }}/oracle/product/{{ oracle_version }}/{{ oracle_db_home }}"
+    oracle_db_name: mydb
+    oracle_db_syspass: oracleadmin
+    oracle_db_mem: "4192"
+    oracle_user:
+    - { name: oracle, id: 5001 }
+    oracle_pass: oracleadmin
+    oracle_group:
+    - { name: oinstall, id: 5100 }
+    oracle_dba_group:
+    - { name: dba, id: 5110 }
+      #oracle_installer_path: "/oradata"
+    oracle_file: "/home/ansadmin/playbook/oracle11g-installation/database.tar.gz"
+    oracle_swap_file: "/swapfile"
+    oracle_swap_size: 16384
+    disable_selinux: True
+    oracle_tmp: "/tmp/oracle/"
+    ora_user_env:
+      ORACLE_BASE: "{{ oracle_base }}"
+      ORACLE_SID: "{{ oracle_db_name }}"
+      ORACLE_UNQNAME: "{{ oracle_db_name }}"
+      ORACLE_HOME: "{{ oracle_home }}"
+      NLS_LANG: "AMERICAN_AMERICA.AR8MSWIN1256"
+    ols: "/home/ansadmin/playbook/oracle11g-installation/oracle-listener.service.j2"
+
+  tasks:
+    - name: check if Oracle has already been installed
+      command: grep -q "^{{ oracle_db_name }}:" /etc/oratab
+      ignore_errors: yes
+      register: oracle_installed
+      failed_when: oracle_installed.rc == 0
+    - name: Enter hostname from ansible inventory.
+      lineinfile:
+        path: /etc/hosts
+        regexp: "^{{ ansible_host }}"
+        line: "{{ ansible_host }} {{ oracle_hostname }}"
+    - name: Set the hostname.
+      hostname:
+        name: "{{ oracle_hostname }}"
+    - block:
+        - name: disable setenforce
+          command: /usr/sbin/setenforce 0
+          ignore_errors: yes
+    - name: Disable selinux.
+      selinux: policy=targeted state=disabled
+      when: disable_selinux == True
+    - name: install x86 oracle dependencies for 11g
+      yum:
+        name: "{{ item }}"
+        state: present
+      with_items:
+        - binutils.x86_64
+        - compat-libstdc++-33.x86_64
+        - compat-libstdc++-33.i686
+        - elfutils-libelf.x86_64
+        - elfutils-libelf-devel.x86_64
+        - expat.x86_64
+        - gcc.x86_64
+        - gcc-c++.x86_64
+        - glibc.i686
+        - glibc.x86_64
+        - glibc-common
+        - glibc-devel
+        - glibc-headers
+        - libaio.x86_64
+        - libaio.i686
+        - libaio-devel.i686
+        - libaio-devel.x86_64
+        - libgcc.i686
+        - libgcc.x86_64
+        - libstdc++.x86_64
+        - libstdc++.i686
+        - libstdc++-devel
+        - make
+        - numactl
+        - ksh
+        - sysstat.x86_64
+        - xorg-x11-xauth.x86_64
+    - name: oracle-recommended sysctl for 11g
+      sysctl:
+        name: "{{ item.name }}"
+        value: "{{ item.value }}"
+        state: present
+        ignoreerrors: yes # Ignore errors about unknown keys
+      with_items:
+        - { name: "kernel.shmall", value: "2097152" }
+        - { name: "kernel.shmmax", value: "1050470400" }
+        - { name: "kernel.shmmni", value: "4096" }
+        - { name: "kernel.sem", value: "250 32000 100 128" }
+        - { name: "fs.file-max", value: "6815744" }
+        - { name: "fs.aio-max-nr", value: "1048576" }
+        - { name: "net.ipv4.ip_local_port_range", value: "9000 65500" }
+        - { name: "net.core.rmem_default", value: "262144" }
+        - { name: "net.core.rmem_max", value: "4194304" }
+        - { name: "net.core.wmem_default", value: "262144" }
+        - { name: "net.core.wmem_max", value: "1048576" }
+      when: oracle_version | regex_replace ('^([0-9]{1,2}.[0-9]{1,}.[0-9]{1,})(.*)$','\g<1>') == "11.2.0"
+    - name: Apply sysctl.conf.
+      command: sysctl -p
+      ignore_errors: yes
+    - name: Oracle security limits.conf.
+      lineinfile:
+        dest: /etc/security/limits.conf
+        state: present
+        line: "{{ item }}"
+      with_items:
+        - "oracle soft nproc 2047"
+        - "oracle hard nproc 16384"
+        - "oracle soft nofile 1024"
+        - "oracle hard nofile 65536"
+        - "oracle soft stack 10240"
+        - "oracle hard stack 32768"
+    - name: create initial groups for the oracle user
+      group: name={{ item.name }} gid={{ item.id }} state=present
+      with_items:
+        - "{{ oracle_group }}"
+        - "{{ oracle_dba_group }}"
+    - name: create oracle user
+      user:
+        name: "{{ item.name }}"
+        group: "{{ oracle_group[0].name }}"
+        uid: "{{ item.id }}"
+        groups: "{{ oracle_dba_group[0].name }}"
+        home: "/home/{{ item.name }}"
+        shell: /bin/bash
+        password: "{{ oracle_pass }}"
+        append: yes
+      with_items:
+        - "{{ oracle_user }}"
+    - name: set oracle user environment
+      lineinfile:
+        dest: "/home/{{ oracle_user[0].name }}/.bashrc"
+        state: present
+        line: "{{ item }}"
+      with_items:
+        - "export ORACLE_HOSTNAME={{ oracle_hostname }}"
+        - "export ORACLE_BASE={{ ora_user_env.ORACLE_BASE }}"
+        - "export ORACLE_SID={{ ora_user_env.ORACLE_SID }}"
+        - "export ORACLE_UNQNAME={{ ora_user_env.ORACLE_UNQNAME }}"
+        - "export ORACLE_HOME={{ ora_user_env.ORACLE_HOME }}"
+        - "export PATH=$PATH:$ORACLE_HOME/bin"
+        - "export NLS_LANG={{ ora_user_env.NLS_LANG }}"
+        - "echo $ORACLE_HOME"
+        - "PATH=/usr/sbin:$PATH:$ORACLE_HOME/bin"
+        - "export LD_LIBRARY_PATH=$ORACLE_HOME/lib:/lib:/usr/lib;"
+        - "export CLASSPATH=$ORACLE_HOME/jlib:$ORACLE_HOME/rdbms/jlib;"
+        - "alias cdob='cd $ORACLE_BASE'"
+        - "alias cdoh='cd $ORACLE_HOME'"
+        - "alias tns='cd $ORACLE_HOME/network/admin'"
+        - "alias envo='env | grep ORACLE'"
+    - name: Unzip Oracle DB zip files to.
+      unarchive:
+        src: "{{ oracle_file }}"
+        dest: "{{ oracle_tmp }}"
+    - name: make a copy of the response file
+      copy:
+        src: "{{ oracle_tmp }}/database/response/db_install.rsp"
+        dest: "{{ oracle_tmp }}/db_install.rsp"
+        owner: "{{ oracle_user[0].name }}"
+        group: "{{ oracle_group[0].name }}"
+        remote_src: yes
+          #    - name: Create swap file.
+          #      command: dd if=/dev/zero of={{ oracle_swap_file }} count={{ oracle_swap_size }} bs=1M
+          #      creates: "{{ oracle_swap_file }}"
+    - name: check the swap file
+      shell: file {{ oracle_swap_file }} | grep "swap file"
+      ignore_errors: yes
+      register: swapfiletype
+        # - name: mkswap on the swapfile
+        # command: mkswap {{ oracle_swap_file }}
+        # when: swapfiletype.rc != 0
+        # - name: set the correct permissions
+        # file:
+        # path: "{{ oracle_swap_file }}"
+        # owner: root
+        # group: root
+        # mode: 0600
+        # - name: update the fstab for swap file
+        # mount:
+        # args:
+        # name: none
+        # src: "{{ oracle_swap_file }}"
+        # fstype: swap
+        # opts: sw
+        # passno: 0
+        # dump: 0
+        # state: present
+        # - name: mount swap file
+        # command: "swapon -a"
+    - name: set inline changes (common)
+      lineinfile:
+        path: /tmp/oracle/db_install.rsp
+        regexp: "^{{ item.regex }}"
+        line: "{{ item.regex }}={{ item.value }}"
+      with_items:
+        - { regex: oracle.install.responseFileVersion, value: "/oracle/install/rspfmt_dbinstall_response_schema_v11_2_0" }
+        - { regex: oracle.install.option, value: "{{ install_mode }}" }
+        - { regex: ORACLE_HOSTNAME, value: "{{ ansible_hostname }}" }
+        - { regex: UNIX_GROUP_NAME, value: "{{ oracle_group[0].name }}" }
+        - { regex: INVENTORY_LOCATION, value: "{{ oracle_base }}/oraInventory" }
+        - { regex: SELECTED_LANGUAGES, value: "en" }
+        - { regex: ORACLE_HOME, value: "{{ oracle_home }}" }
+        - { regex: ORACLE_BASE, value: "{{ oracle_base }}" }
+        - { regex: oracle.install.db.InstallEdition, value: "{{ oracle_edition }}" }
+  #     - { regex: oracle.install.db.isCustomInstall, value: "false" }
+        - { regex: oracle.install.db.DBA_GROUP, value: "{{ oracle_dba_group[0].name }}" }
+        - { regex: oracle.install.db.OPER_GROUP, value: "{{ oracle_dba_group[0].name }}" }
+        - { regex: oracle.install.db.config.starterdb.type, value: "GENERAL_PURPOSE" }
+        - { regex: oracle.install.db.config.starterdb.globalDBName, value: "{{ oracle_db_name }}" }
+        - { regex: oracle.install.db.config.starterdb.SID, value: "{{ oracle_db_name }}" }
+        - { regex: oracle.install.db.config.starterdb.characterSet, value: "AL32UTF8" }
+        - { regex: oracle.install.db.config.starterdb.memoryLimit, value: "{{ oracle_db_mem }}" }
+        - { regex: oracle.install.db.config.starterdb.memoryOption, value: "true" }
+        - { regex: oracle.install.db.config.starterdb.installExampleSchemas, value: "false" }
+        - { regex: oracle.install.db.config.starterdb.password.ALL, value: "{{ oracle_db_syspass }}" }
+ #      - { regex: oracle.install.db.config.starterdb.storageType, value: "{{ oracle_storage_type }}" }
+ #      - { regex: oracle.install.db.config.starterdb.fileSystemStorage.dataLocation, value: "{{ oracle_base }}/data" }
+        - { regex: SECURITY_UPDATES_VIA_MYORACLESUPPORT, value: "false" }
+        - { regex: DECLINE_SECURITY_UPDATES, value: "true" }
+    - name: Install oracle 11g.
+      environment: "{{ ora_user_env }}"
+      shell: |
+        su - {{ oracle_user[0].name }} -c "{{ oracle_tmp }}/database/runInstaller -silent -force -ignoreSysPreReqs -responseFile {{ oracle_tmp }}/db_install.rsp" 2>{{ oracle_tmp }}/stderr.err >{{ oracle_tmp }}/stdout.out &
+        sleep 30
+        while true
+        do
+          c=$(ps -ef | grep -v grep | grep db_install.rsp | grep java | wc -l)
+          [ $c -eq 0 ] && break
+          sleep 10
+        done
+      args:
+        executable: /bin/bash
+        creates: "{{ oracle_home }}/bin/sqlplus"
+    - name: wait for orainstRoot.sh
+      wait_for:
+        path: "{{ oracle_base }}/oraInventory/orainstRoot.sh"
+    - name: general oracle post-installation
+      command: "{{ oracle_base }}/oraInventory/orainstRoot.sh"
+    - name: wait for root.sh
+      wait_for:
+        path: "{{ oracle_home }}/root.sh"
+    - name: db-specific oracle post-installation
+      command: "{{ oracle_home }}/root.sh"
+    - name: touch tnsnames.ora
+      file: 
+        path: "{{ oracle_home }}/network/admin/tnsnames.ora"
+        state: touch 
+        owner: "{{ oracle_user[0].name }}"
+    - name: create the oracle listner service
+      become: yes
+      template:
+        src: "{{ ols }}"
+        dest: "/usr/lib/systemd/system/oracle-listener.service"
+        owner: "root"
+        group: "root"
+        mode: "0644"
+    - name: restart service systemd on centos
+      systemd:
+        state: started
+        daemon_reload: yes
+        name: oracle-listener.service
+    - name: start the listener
+      become: yes
+      become_user : "{{ oracle_user[0].name }}"
+      environment: "{{ ora_user_env }}"
+      command: "{{ oracle_home }}/bin/lsnrctl start"
+      ignore_errors: yes
+    - name: open listener port for rhel 7
+      block:
+        - name: open firewall ports (1521/tcp) for the connector
+          firewalld: 
+            port: 1521/tcp 
+            state: enabled 
+            permanent: yes
+        - name: restart firewall
+          service: 
+            name: firewalld 
+            state: restarted
